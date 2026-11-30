@@ -128,7 +128,6 @@ func (s *simSub) logLoop() {
 func (s *simSub) stop() {
 	s.closeOnce.Do(func() {
 		close(s.done)
-		s.est.Close()
 		s.mux.Close()
 	})
 }

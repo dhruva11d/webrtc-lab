@@ -33,6 +33,15 @@ type simSub struct {
 	mux       ice.UDPMux
 	done      chan struct{}
 	closeOnce sync.Once
+
+	mime       string
+	mismatched atomic.Bool
+}
+
+func (s *simSub) warnMismatch(publisherMime string) {
+	if s.mismatched.CompareAndSwap(false, true) {
+		log.Printf("[sub %s] this viewer was set up for %s but the publisher sends %s: reload the viewer page", s.id, s.mime, publisherMime)
+	}
 }
 
 func (s *simSub) policyName() string {

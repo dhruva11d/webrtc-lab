@@ -14,6 +14,7 @@ import (
 
 	"sfu-lab/internal/adapt"
 	"sfu-lab/internal/bwe"
+	"sfu-lab/internal/codec"
 	"sfu-lab/internal/sdp"
 )
 
@@ -49,7 +50,11 @@ func SubscribeHandler() http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8}, "video", "sim-sub")
+		capab, havePublisher := sim.publisherCodec()
+		if !havePublisher {
+			capab = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8}
+		}
+		track, err := webrtc.NewTrackLocalStaticRTP(capab, "video", "sim-sub")
 		if err != nil {
 			pc.Close()
 			rig.Mux.Close()
@@ -66,11 +71,12 @@ func SubscribeHandler() http.HandlerFunc {
 
 		buf := make([]byte, 4)
 		rand.Read(buf)
-		sub := &simSub{id: hex.EncodeToString(buf), est: est, shaper: rig.Shaper, mux: rig.Mux, done: make(chan struct{})}
+		sub := &simSub{id: hex.EncodeToString(buf), est: est, shaper: rig.Shaper, mux: rig.Mux, done: make(chan struct{}), mime: capab.MimeType}
 		sub.sel = &selector{
 			target:      layer,
 			waitingFrom: time.Now(),
 			write:       track.WriteRTP,
+			isKey:       codec.Keyframe(capab.MimeType),
 			askKeyframe: sim.askKeyframe,
 			onSwitch: func(from, to string, waited time.Duration) {
 				log.Printf("[sub %s] switched %q -> %q after waiting %v for a keyframe", sub.id, from, to, waited.Round(time.Millisecond))
@@ -125,7 +131,7 @@ func SubscribeHandler() http.HandlerFunc {
 		sim.mu.RLock()
 		live := len(sim.layers)
 		sim.mu.RUnlock()
-		log.Printf("[sub %s] subscribed, wants layer %q, live publisher layers: %d", sub.id, layer, live)
+		log.Printf("[sub %s] subscribed, wants layer %q, track codec %s, live publisher layers: %d", sub.id, layer, capab.MimeType, live)
 		if live == 0 {
 			log.Printf("[sub %s] no publisher is live: it stays black until simulcast.html publishes", sub.id)
 		}

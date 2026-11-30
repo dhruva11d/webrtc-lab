@@ -21,7 +21,15 @@ type selector struct {
 	askKeyframe func(rid string)
 	onSwitch    func(from, to string, waited time.Duration)
 
+	isKey    func([]byte) bool
 	fwdBytes uint64
+}
+
+func (s *selector) keyframe(payload []byte) bool {
+	if s.isKey != nil {
+		return s.isKey(payload)
+	}
+	return vp8.IsKeyframe(payload)
 }
 
 func (s *selector) snapshot() (current, target string, bytes uint64) {
@@ -66,7 +74,7 @@ func (s *selector) handle(rid string, pkt *rtp.Packet) {
 	now := time.Now()
 
 	if rid == s.target && rid != s.current {
-		if !vp8.IsKeyframe(pkt.Payload) {
+		if !s.keyframe(pkt.Payload) {
 			if now.Sub(s.lastAsk) > 500*time.Millisecond {
 				s.lastAsk = now
 				if s.askKeyframe != nil {

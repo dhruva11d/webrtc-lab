@@ -6,11 +6,14 @@ import (
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
+
+	"sfu-lab/internal/codec"
 )
 
 type simLayer struct {
-	pc   *webrtc.PeerConnection
-	ssrc uint32
+	pc    *webrtc.PeerConnection
+	ssrc  uint32
+	codec webrtc.RTPCodecCapability
 }
 
 func (l *simLayer) requestKeyframe() {
@@ -40,6 +43,15 @@ func (r *simRegistry) setLayer(rid string, l *simLayer) {
 	r.mu.Unlock()
 }
 
+func (r *simRegistry) publisherCodec() (webrtc.RTPCodecCapability, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, l := range r.layers {
+		return l.codec, true
+	}
+	return webrtc.RTPCodecCapability{}, false
+}
+
 func (r *simRegistry) askKeyframe(rid string) {
 	r.mu.RLock()
 	l := r.layers[rid]
@@ -51,12 +63,17 @@ func (r *simRegistry) askKeyframe(rid string) {
 
 func (r *simRegistry) dispatch(rid string, pkt *rtp.Packet) {
 	r.mu.RLock()
+	layer := r.layers[rid]
 	subs := make([]*simSub, 0, len(r.subs))
 	for _, s := range r.subs {
 		subs = append(subs, s)
 	}
 	r.mu.RUnlock()
 	for _, s := range subs {
+		if layer != nil && s.mime != "" && !codec.Same(s.mime, layer.codec.MimeType) {
+			s.warnMismatch(layer.codec.MimeType)
+			continue
+		}
 		s.sel.handle(rid, pkt)
 	}
 }
