@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"sfu-lab/internal/bwe"
+	"sfu-lab/internal/roomauth"
 )
 
 type subStats struct {
@@ -88,17 +89,18 @@ func (s *simSub) record(sp *bwe.Sampler, now time.Time) {
 	s.serMu.Unlock()
 }
 
-func SeriesHandler(w http.ResponseWriter, r *http.Request) {
-	sub := findSub(r)
-	if sub == nil {
-		http.Error(w, "unknown subscriber", http.StatusNotFound)
-		return
+func SeriesHandler(auth *roomauth.Auth) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sub := subFor(w, r, auth)
+		if sub == nil {
+			return
+		}
+		sub.serMu.Lock()
+		out := append([]seriesPoint(nil), sub.series...)
+		sub.serMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(out)
 	}
-	sub.serMu.Lock()
-	out := append([]seriesPoint(nil), sub.series...)
-	sub.serMu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(out)
 }
 
 func (s *simSub) logLoop() {
@@ -132,13 +134,12 @@ func (s *simSub) stop() {
 	})
 }
 
-func StatsHandler() http.HandlerFunc {
+func StatsHandler(auth *roomauth.Auth) http.HandlerFunc {
 	var mu sync.Mutex
 	samplers := map[string]*bwe.Sampler{}
 	return func(w http.ResponseWriter, r *http.Request) {
-		sub := findSub(r)
+		sub := subFor(w, r, auth)
 		if sub == nil {
-			http.Error(w, "unknown subscriber", http.StatusNotFound)
 			return
 		}
 		mu.Lock()

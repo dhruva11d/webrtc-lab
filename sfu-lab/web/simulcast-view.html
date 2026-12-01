@@ -10,6 +10,7 @@
 <video id="v" autoplay muted playsinline></video>
 <pre id="stats">-</pre><canvas id="chart" width="900" height="320"></canvas><pre id="log"></pre>
 <script>
+const tokenQ = (() => { const t = new URLSearchParams(location.search).get("token"); return t ? "&token=" + encodeURIComponent(t) : ""; })();
 const log = m => { document.getElementById("log").textContent += new Date().toISOString().slice(11,23) + " " + m + "\n"; };
 let pc, timer, chartTimer, subId, wanted = "h";
 const sel = w => w.startsWith("auto") ? `layer=auto&policy=${w === "autobwe" ? "bwe" : "loss"}` : `layer=${w}`;
@@ -19,13 +20,13 @@ document.querySelectorAll("button.L").forEach(b => b.onclick = async () => {
   wanted = b.dataset.l; mark();
   if (!subId) { log("will start on layer " + wanted); return; }
   const t0 = performance.now();
-  const r = await fetch(`/simulcast-select?id=${subId}&${sel(wanted)}`, { method: "POST" });
+  const r = await fetch(`/simulcast-select?id=${subId}&${sel(wanted)}${tokenQ}`, { method: "POST" });
   log(`asked for ${wanted}: HTTP ${r.status}`);
   window.switchStart = t0; window.switchTo = wanted;
 });
 document.querySelectorAll("button.I").forEach(b => b.onclick = async () => {
   if (!subId) { log("subscribe first"); return; }
-  const r = await fetch(`/simulcast-impair?id=${subId}&${b.dataset.q}`, { method: "POST" });
+  const r = await fetch(`/simulcast-impair?id=${subId}&${b.dataset.q}${tokenQ}`, { method: "POST" });
   log(`impairment ${b.dataset.q}: HTTP ${r.status}`);
 });
 document.getElementById("stop").onclick = () => { clearInterval(timer); clearInterval(chartTimer); if (pc) pc.close(); pc = null; subId = null; log("stopped"); };
@@ -33,7 +34,7 @@ const layerColor = { q: "#e6a700", h: "#2a9d8f", f: "#5b5bd6" };
 async function drawSeries() {
   if (!subId) return;
   let pts;
-  try { pts = await (await fetch(`/simulcast-sub-series?id=${subId}`)).json(); } catch (e) { return; }
+  try { pts = await (await fetch(`/simulcast-sub-series?id=${subId}${tokenQ}`)).json(); } catch (e) { return; }
   const c = document.getElementById("chart"), g = c.getContext("2d");
   const W = c.width, H = c.height, L = 52, T = 22, B = 22, R = 10, ymax = 3000;
   g.clearRect(0, 0, W, H);
@@ -79,21 +80,26 @@ document.getElementById("sub").onclick = async () => {
   pc.addTransceiver("video", { direction: "recvonly" });
   await pc.setLocalDescription(await pc.createOffer());
   await new Promise(r => { if (pc.iceGatheringState === "complete") r(); else pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && r(); });
-  const res = await fetch("/simulcast-sub?layer=" + (wanted.startsWith("auto") ? "h" : wanted), { method: "POST", body: JSON.stringify(pc.localDescription) });
+  const res = await fetch("/simulcast-sub?layer=" + (wanted.startsWith("auto") ? "h" : wanted) + location.search.replace("?", "&"), { method: "POST", body: JSON.stringify(pc.localDescription) });
   if (!res.ok) { log("subscribe failed: " + await res.text()); pc.close(); pc = null; return; }
   subId = res.headers.get("X-Sub-Id");
   log("subscribed as " + subId + " on layer " + wanted);
-  if (wanted.startsWith("auto")) await fetch(`/simulcast-select?id=${subId}&${sel(wanted)}`, { method: "POST" });
+  if (wanted.startsWith("auto")) await fetch(`/simulcast-select?id=${subId}&${sel(wanted)}${tokenQ}`, { method: "POST" });
   if (res.headers.get("X-Publisher-Live") === "0") log("WARNING: no publisher is live. Press Publish in simulcast.html first, then Stop and Subscribe here again.");
   await pc.setRemoteDescription(await res.json());
   chartTimer = setInterval(drawSeries, 2000);
-  let prev = 0, lastW = 0;
+  let prev = 0, lastW = 0, dec = { frames: 0, time: 0, jbCount: 0, jbDelay: 0 };
   timer = setInterval(async () => {
     const out = [];
     (await pc.getStats()).forEach(s => {
       if (s.type === "inbound-rtp" && s.kind === "video") {
         const kbps = prev ? (s.bytesReceived - prev) * 8 / 1000 : 0; prev = s.bytesReceived;
         out.push(`recv: ${kbps.toFixed(0)} kbps ${s.frameWidth}x${s.frameHeight} fps=${s.framesPerSecond ?? "-"} lost=${s.packetsLost} freezes=${s.freezeCount} pli=${s.pliCount} nack=${s.nackCount}`);
+        const dFrames = s.framesDecoded - dec.frames, dTime = s.totalDecodeTime - dec.time;
+        const dJb = s.jitterBufferEmittedCount - dec.jbCount, dJbDelay = s.jitterBufferDelay - dec.jbDelay;
+        out.push(`decode: ${dec.frames ? (dTime / Math.max(dFrames, 1) * 1000).toFixed(1) : "-"} ms/frame, decoded=${s.framesDecoded} (+${dec.frames ? dFrames : 0}) dropped=${s.framesDropped ?? "-"} keyframes=${s.keyFramesDecoded ?? "-"} jitterbuf=${dec.jbCount && dJb ? (dJbDelay / dJb * 1000).toFixed(0) : "-"} ms decoder=${s.decoderImplementation ?? "-"} hw=${s.powerEfficientDecoder ?? "-"}`);
+        if (dec.pli !== undefined && s.pliCount > dec.pli) log(`viewer sent ${s.pliCount - dec.pli} PLI (total ${s.pliCount}); lost=${s.packetsLost} dropped=${s.framesDropped ?? "-"} fps=${s.framesPerSecond ?? "-"} decode=${dFrames > 0 ? (dTime / dFrames * 1000).toFixed(1) : "-"} ms/frame`);
+        dec = { frames: s.framesDecoded, time: s.totalDecodeTime, jbCount: s.jitterBufferEmittedCount, jbDelay: s.jitterBufferDelay, pli: s.pliCount };
         if (s.frameWidth !== lastW) {
           if (lastW) log(`resolution changed ${lastW} -> ${s.frameWidth}` + (window.switchStart ? ` (${Math.round(performance.now() - window.switchStart)} ms after asking for ${window.switchTo})` : ""));
           lastW = s.frameWidth; window.switchStart = null;
@@ -102,7 +108,7 @@ document.getElementById("sub").onclick = async () => {
     });
     if (subId) {
       try {
-        const st = await (await fetch(`/simulcast-sub-stats?id=${subId}`)).json();
+        const st = await (await fetch(`/simulcast-sub-stats?id=${subId}${tokenQ}`)).json();
         out.push(`server estimate: ${st.estimate_kbps.toFixed(0)} kbps (loss-based ${st.loss_based_kbps.toFixed(0)}, delay-based ${st.delay_based_kbps.toFixed(0)}; ${st.usage}/${st.state})`);
         out.push(`server sending: ${st.send_kbps.toFixed(0)} kbps on layer ${st.layer || "-"} (wants ${st.target}${st.auto ? ", auto/" + st.policy : ""}) dropped=${st.dropped}`);
       } catch (e) { /* server restarted */ }

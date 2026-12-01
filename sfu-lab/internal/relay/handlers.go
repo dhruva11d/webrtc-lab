@@ -93,6 +93,7 @@ func SubscribeHandler(api *webrtc.API) http.HandlerFunc {
 			http.Error(w, "no publisher has ever connected", http.StatusConflict)
 			return
 		}
+
 		offer, ok := sdp.DecodeOffer(w, r)
 		if !ok {
 			return

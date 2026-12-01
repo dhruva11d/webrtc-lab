@@ -15,11 +15,21 @@ import (
 	"sfu-lab/internal/adapt"
 	"sfu-lab/internal/bwe"
 	"sfu-lab/internal/codec"
+	"sfu-lab/internal/roomauth"
 	"sfu-lab/internal/sdp"
 )
 
-func SubscribeHandler() http.HandlerFunc {
+func SubscribeHandler(auth *roomauth.Auth) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		room, from, nameValid := roomAndUser(r, "from")
+		if !nameValid {
+			http.Error(w, "room and from must be 1-32 letters, digits, - or _", http.StatusBadRequest)
+			return
+		}
+		if !auth.Check(w, r, roomauth.RoleSubscribe, room, "") {
+			return
+		}
+		sim := rooms.get(room, from)
 		layer := r.URL.Query().Get("layer")
 		if layer == "" {
 			layer = "h"
@@ -69,22 +79,22 @@ func SubscribeHandler() http.HandlerFunc {
 			return
 		}
 
-		buf := make([]byte, 4)
+		buf := make([]byte, 16)
 		rand.Read(buf)
-		sub := &simSub{id: hex.EncodeToString(buf), est: est, shaper: rig.Shaper, mux: rig.Mux, done: make(chan struct{}), mime: capab.MimeType}
+		sub := &simSub{id: hex.EncodeToString(buf), room: room, reg: sim, est: est, shaper: rig.Shaper, mux: rig.Mux, done: make(chan struct{}), mime: capab.MimeType}
 		sub.sel = &selector{
 			target:      layer,
 			waitingFrom: time.Now(),
 			write:       track.WriteRTP,
 			isKey:       codec.Keyframe(capab.MimeType),
-			askKeyframe: sim.askKeyframe,
+			askKeyframe: func(rid string) { sim.askKeyframe(rid, "selector switching viewer "+sub.id+" to this layer") },
 			onSwitch: func(from, to string, waited time.Duration) {
-				log.Printf("[sub %s] switched %q -> %q after waiting %v for a keyframe", sub.id, from, to, waited.Round(time.Millisecond))
+				log.Printf("[sub %s] switched %q -> %q after waiting %v for a keyframe", sub.tag(), from, to, waited.Round(time.Millisecond))
 			},
 		}
 
 		pc.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
-			log.Printf("[sub %s] connection: %s", sub.id, s)
+			log.Printf("[sub %s] connection: %s", sub.tag(), s)
 			if s == webrtc.PeerConnectionStateConnected {
 				go sub.logLoop()
 			}
@@ -107,7 +117,7 @@ func SubscribeHandler() http.HandlerFunc {
 					switch rp := p.(type) {
 					case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 						if cur := sub.sel.currentLayer(); cur != "" {
-							sim.askKeyframe(cur)
+							sim.askKeyframe(cur, "viewer "+sub.id+" sent PLI/FIR")
 						}
 					case *rtcp.ReceiverReport:
 						for _, rep := range rp.Reports {
@@ -131,9 +141,9 @@ func SubscribeHandler() http.HandlerFunc {
 		sim.mu.RLock()
 		live := len(sim.layers)
 		sim.mu.RUnlock()
-		log.Printf("[sub %s] subscribed, wants layer %q, track codec %s, live publisher layers: %d", sub.id, layer, capab.MimeType, live)
+		log.Printf("[sub %s] subscribed to %s/%s, wants layer %q, track codec %s, live publisher layers: %d", sub.tag(), room, from, layer, capab.MimeType, live)
 		if live == 0 {
-			log.Printf("[sub %s] no publisher is live: it stays black until simulcast.html publishes", sub.id)
+			log.Printf("[sub %s] no publisher is live: it stays black until simulcast.html publishes", sub.tag())
 		}
 		w.Header().Set("X-Publisher-Live", strconv.Itoa(live))
 		w.Header().Set("X-Sub-Id", sub.id)

@@ -12,10 +12,13 @@ import (
 
 	"sfu-lab/internal/adapt"
 	"sfu-lab/internal/netem"
+	"sfu-lab/internal/roomauth"
 )
 
 type simSub struct {
 	id   string
+	room string
+	reg  *simRegistry
 	sel  *selector
 	auto atomic.Bool
 	adMu sync.Mutex
@@ -40,7 +43,7 @@ type simSub struct {
 
 func (s *simSub) warnMismatch(publisherMime string) {
 	if s.mismatched.CompareAndSwap(false, true) {
-		log.Printf("[sub %s] this viewer was set up for %s but the publisher sends %s: reload the viewer page", s.id, s.mime, publisherMime)
+		log.Printf("[sub %s] this viewer was set up for %s but the publisher sends %s: reload the viewer page", s.tag(), s.mime, publisherMime)
 	}
 }
 
@@ -56,10 +59,10 @@ func (s *simSub) onEstimate(estKbps float64, now time.Time) {
 		return
 	}
 	s.adMu.Lock()
-	layer, changed := s.bweAd.Observe(estKbps, now)
+	layer, changed := s.bweAd.Observe(estKbps, s.reg.rateSnapshot(), now)
 	s.adMu.Unlock()
 	if changed {
-		log.Printf("[sub %s] auto(bwe): estimate %.0f kbps, moving to layer %q", s.id, estKbps, layer)
+		log.Printf("[sub %s] auto(bwe): estimate %.0f kbps, moving to layer %q", s.tag(), estKbps, layer)
 		s.sel.setTarget(layer)
 	}
 }
@@ -72,10 +75,10 @@ func (s *simSub) onLoss(lossPct float64) {
 	layer, changed := s.ad.Observe(lossPct, time.Now())
 	s.adMu.Unlock()
 	if lossPct >= adapt.LossUpPct || changed {
-		log.Printf("[sub %s] auto: reported loss %.1f%% on %q", s.id, lossPct, s.sel.currentLayer())
+		log.Printf("[sub %s] auto: reported loss %.1f%% on %q", s.tag(), lossPct, s.sel.currentLayer())
 	}
 	if changed {
-		log.Printf("[sub %s] auto: moving to layer %q", s.id, layer)
+		log.Printf("[sub %s] auto: moving to layer %q", s.tag(), layer)
 		s.sel.setTarget(layer)
 	}
 }
@@ -91,8 +94,22 @@ func (s *simSub) setAuto(on, bwe bool) {
 	s.auto.Store(on)
 }
 
+// tag is the short form of the secret id that is safe to put in logs.
+func (s *simSub) tag() string { return s.id[:min(8, len(s.id))] }
+
+// subFor finds the viewer named by ?id= and requires a viewer token for its room.
+func subFor(w http.ResponseWriter, r *http.Request, auth *roomauth.Auth) *simSub {
+	sub := findSub(r)
+	if sub == nil {
+		http.Error(w, "unknown subscriber", http.StatusNotFound)
+		return nil
+	}
+	if !auth.Check(w, r, roomauth.RoleSubscribe, sub.room, "") {
+		return nil
+	}
+	return sub
+}
+
 func findSub(r *http.Request) *simSub {
-	sim.mu.RLock()
-	defer sim.mu.RUnlock()
-	return sim.subs[r.URL.Query().Get("id")]
+	return rooms.findSub(r.URL.Query().Get("id"))
 }

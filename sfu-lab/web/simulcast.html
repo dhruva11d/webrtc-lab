@@ -36,7 +36,7 @@ document.getElementById("start").onclick = async () => {
   await pc.setLocalDescription(await pc.createOffer());
   log("offer has simulcast line: " + /a=simulcast:/.test(pc.localDescription.sdp));
   await new Promise(r => { if (pc.iceGatheringState === "complete") r(); else pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && r(); });
-  const res = await fetch("/simulcast", { method: "POST", body: JSON.stringify(pc.localDescription) });
+  const res = await fetch("/simulcast" + location.search, { method: "POST", body: JSON.stringify(pc.localDescription) });
   if (!res.ok) { log("simulcast failed: " + await res.text()); return; }
   const answer = await res.json();
   log("answer has simulcast line: " + /a=simulcast:/.test(answer.sdp));

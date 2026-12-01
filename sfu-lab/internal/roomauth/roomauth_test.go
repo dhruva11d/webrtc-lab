@@ -1,0 +1,90 @@
+package roomauth
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+const secret = "0123456789abcdef-test-secret"
+
+func newAuth(t *testing.T) *Auth {
+	t.Helper()
+	a, err := New(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func TestEmptySecretMeansOpenAndShortSecretIsRefused(t *testing.T) {
+	a, err := New("")
+	if a != nil || err != nil {
+		t.Fatal("empty secret must give a nil, open Auth")
+	}
+	if err := a.Verify("anything", RolePublish, "r", "u"); err != nil {
+		t.Fatal("a nil Auth must allow every request")
+	}
+	if _, err := New("short"); err == nil {
+		t.Fatal("a short secret must be refused")
+	}
+}
+
+func TestTokenIsBoundToRoleRoomAndUser(t *testing.T) {
+	a := newAuth(t)
+	tok := a.Sign(RolePublish, "demo", "alice", time.Hour)
+	if err := a.Verify(tok, RolePublish, "demo", "alice"); err != nil {
+		t.Fatalf("the exact token must verify: %v", err)
+	}
+	for name, args := range map[string][3]string{
+		"other role": {RoleSubscribe, "demo", "alice"},
+		"other room": {RolePublish, "other", "alice"},
+		"other user": {RolePublish, "demo", "bob"},
+	} {
+		if a.Verify(tok, args[0], args[1], args[2]) == nil {
+			t.Errorf("%s must not verify", name)
+		}
+	}
+}
+
+func TestExpiredTamperedAndMalformedTokensAreDenied(t *testing.T) {
+	a := newAuth(t)
+	tok := a.Sign(RoleSubscribe, "demo", "", time.Hour)
+	a.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	if a.Verify(tok, RoleSubscribe, "demo", "") == nil {
+		t.Fatal("an expired token must be denied")
+	}
+	a.now = time.Now
+	other := newAuth(t)
+	other.secret = []byte("a-different-secret-entirely")
+	if a.Verify(other.Sign(RoleSubscribe, "demo", "", time.Hour), RoleSubscribe, "demo", "") == nil {
+		t.Fatal("a token signed with another secret must be denied")
+	}
+	for _, bad := range []string{"", "x", "123.", ".abc", "abc.def", "99999999999.AAAA"} {
+		if a.Verify(bad, RoleSubscribe, "demo", "") == nil {
+			t.Errorf("malformed token %q must be denied", bad)
+		}
+	}
+}
+
+func TestSubscriberTokenCannotBeUsedAsPublisherToken(t *testing.T) {
+	a := newAuth(t)
+	tok := a.Sign(RoleSubscribe, "demo", "", time.Hour)
+	if a.Verify(tok, RolePublish, "demo", "") == nil {
+		t.Fatal("a viewer token must not let anyone publish")
+	}
+}
+
+func TestCheckWrites401(t *testing.T) {
+	a := newAuth(t)
+	w := httptest.NewRecorder()
+	if a.Check(w, httptest.NewRequest(http.MethodGet, "/x?token=bad", nil), RolePublish, "r", "u") || w.Code != http.StatusUnauthorized {
+		t.Fatalf("want false and 401, got code %d", w.Code)
+	}
+	ok := httptest.NewRecorder()
+	url := "/x?token=" + a.Sign(RolePublish, "r", "u", time.Hour)
+	if !a.Check(ok, httptest.NewRequest(http.MethodGet, url, nil), RolePublish, "r", "u") {
+		t.Fatal("a valid token must pass")
+	}
+}

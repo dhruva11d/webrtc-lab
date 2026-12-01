@@ -17,7 +17,7 @@ import (
 const (
 	bweInitial = 500_000
 	bweMin     = 100_000
-	bweMax     = 5_000_000
+	bweMax     = 30_000_000
 )
 
 type Rig struct {

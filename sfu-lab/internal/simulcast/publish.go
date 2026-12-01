@@ -13,13 +13,24 @@ import (
 	"github.com/pion/webrtc/v4"
 
 	"sfu-lab/internal/codec"
+	"sfu-lab/internal/h264"
+	"sfu-lab/internal/roomauth"
 	"sfu-lab/internal/sdp"
 )
 
 var keyDebug = os.Getenv("SFU_KEYDEBUG") != ""
 
-func PublishHandler(api *webrtc.API) http.HandlerFunc {
+func PublishHandler(api *webrtc.API, auth *roomauth.Auth) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		room, user, nameValid := roomAndUser(r, "user")
+		if !nameValid {
+			http.Error(w, "room and user must be 1-32 letters, digits, - or _", http.StatusBadRequest)
+			return
+		}
+		if !auth.Check(w, r, roomauth.RolePublish, room, user) {
+			return
+		}
+		sim := rooms.get(room, user)
 		offer, ok := sdp.DecodeOffer(w, r)
 		if !ok {
 			return
@@ -30,8 +41,9 @@ func PublishHandler(api *webrtc.API) http.HandlerFunc {
 			return
 		}
 		pc.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
-			log.Println("simulcast publisher connection:", s)
+			log.Printf("simulcast publisher %s/%s connection: %s", room, user, s)
 			if s == webrtc.PeerConnectionStateFailed || s == webrtc.PeerConnectionStateClosed {
+				sim.dropPublisher(pc)
 				pc.Close()
 			}
 		})
@@ -61,6 +73,8 @@ func PublishHandler(api *webrtc.API) http.HandlerFunc {
 			pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: uint32(remote.SSRC())}})
 
 			var n, keyframes, bytes uint64
+			var coded h264.SPSInfo
+			isH264 := codec.Same(cap.MimeType, "video/H264")
 			flagged := 0
 			var tr seqTracker
 			start := time.Now()
@@ -77,6 +91,12 @@ func PublishHandler(api *webrtc.API) http.HandlerFunc {
 				bytes += uint64(len(pkt.Payload))
 				if isKey(pkt.Payload) {
 					keyframes++
+					if isH264 {
+						if info, ok := h264.ParseSPS(pkt.Payload); ok && info != coded {
+							coded = info
+							log.Printf("layer %q coded size %dx%d (SPS profile_idc=%d level_idc=%d)", rid, info.Width, info.Height, info.Profile, info.Level)
+						}
+					}
 					if keyDebug && flagged < 20 {
 						flagged++
 						head := pkt.Payload
@@ -90,7 +110,9 @@ func PublishHandler(api *webrtc.API) http.HandlerFunc {
 
 				if time.Since(start) >= 2*time.Second {
 					s := time.Since(start).Seconds()
-					log.Printf("layer %-2q: %4.0f pkt/s %5.0f kbps | keyframes=%d lost=%d", rid, float64(n)/s, float64(bytes)*8/s/1000, keyframes, tr.lost)
+					kbps := float64(bytes) * 8 / s / 1000
+					sim.recordRate(rid, kbps)
+					log.Printf("layer %-2q: %4.0f pkt/s %5.0f kbps | keyframes=%d lost=%d", rid, float64(n)/s, kbps, keyframes, tr.lost)
 					n, bytes, start = 0, 0, time.Now()
 				}
 			}
