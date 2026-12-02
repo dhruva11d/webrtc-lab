@@ -22,6 +22,7 @@ func main() {
 	udpPort := flag.Int("udp-port", 0, "fixed UDP port for all media (0 = random ports); open this port in the firewall")
 	publicIP := flag.String("public-ip", "", "public IP browsers should send media to (needed on a cloud VM behind NAT)")
 	viewerPorts := flag.String("viewer-udp-ports", "", "UDP port range for viewers, for example 50001-50100 (one port per viewer); empty = any free port")
+	logDir := flag.String("log-dir", "calllogs", "directory where phones upload call logs as CSV files")
 	flag.Parse()
 	if *viewerPorts != "" {
 		if _, err := fmt.Sscanf(*viewerPorts, "%d-%d", &bwe.PortMin, &bwe.PortMax); err != nil || bwe.PortMin < 1 || bwe.PortMax < bwe.PortMin || bwe.PortMax > 65535 {
@@ -66,6 +67,7 @@ func main() {
 	mux.HandleFunc("/simulcast-sub-stats", simulcast.StatsHandler(auth))
 	mux.HandleFunc("/simulcast-sub-series", simulcast.SeriesHandler(auth))
 	mux.HandleFunc("/simulcast-room", simulcast.RoomHandler(auth))
+	mux.HandleFunc("/call-log", simulcast.CallLogHandler(auth, *logDir))
 	mux.HandleFunc("/metrics", simulcast.MetricsHandler(auth))
 	log.Printf("sfu-lab: open http://%s/echo.html", *addr)
 	log.Fatal(http.ListenAndServe(*addr, mux))

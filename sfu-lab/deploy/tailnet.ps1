@@ -5,6 +5,7 @@ param(
   [string]$Secret = $env:SFU_ROOM_SECRET,
   [string]$Room = "demo",
   [string]$User = "phone",
+  [string[]]$CallUsers = @("dhruva", "friend"),
   [switch]$DryRun
 )
 $ErrorActionPreference = "Stop"
@@ -24,13 +25,19 @@ try { go build -o bin\sfu.exe ./cmd/sfu; go build -o bin\roomtoken.exe ./cmd/roo
 $env:SFU_ROOM_SECRET = $Secret
 $pub = (& "$root\bin\roomtoken.exe" -role pub -room $Room -user $User -ttl 24h).Trim()
 $sub = (& "$root\bin\roomtoken.exe" -role sub -room $Room -ttl 24h).Trim()
+$calls = [ordered]@{}
+foreach ($u in $CallUsers) { $calls[$u] = (& "$root\bin\roomtoken.exe" -role call -room $Room -user $u -ttl 24h).Trim() }
 
 Write-Host ""
 Write-Host "PC Tailscale address : $ip"
 Write-Host "Phone app, server    : http://${ip}:8090"
 Write-Host "Phone app, room/user : $Room / $User"
 Write-Host "Phone app, token     : $pub"
-Write-Host "Watch on the PC      : http://127.0.0.1:8090/simulcast-grid.html?room=$Room&token=$sub"
+Write-Host ""
+Write-Host "Call tab: server http://${ip}:8090 , room $Room . Type the name EXACTLY as shown (lowercase) with its token:"
+foreach ($u in $calls.Keys) { Write-Host "  name $u  token $($calls[$u])" }
+Write-Host ""
+Write-Host "Watch on the PC     : http://127.0.0.1:8090/simulcast-grid.html?room=$Room&token=$sub"
 Write-Host "(tokens last 24 hours and are credentials: do not paste them anywhere public)"
 Write-Host ""
 if ($DryRun) { Write-Host "dry run: nothing opened, server not started"; return }

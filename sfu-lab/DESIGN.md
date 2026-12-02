@@ -162,3 +162,11 @@ The agreed audience is two people. A public server is not needed for that, and w
 - **Costs and limits:** your PC must be on and the SFU running; both people install Tailscale; the friend's path to your PC may be relayed by Tailscale if a direct path is blocked (more delay). **Not yet tested: sharing on your account, and a friend on another network.** Verify in the Stage 5 gate.
 - **Fallback for strangers, later:** a managed free plan (Cloudflare Realtime or LiveKit Cloud) or a paid VPS. This is a new decision at that time, and the deployment files in `deploy/` stay ready.
 - **Stage 5 gate (revised):** your friend, on their own network, joins a call with you over Tailscale for 10 minutes; recorded call quality report shows direct or relayed path, delay, and unrecovered loss.
+
+## 8. Progress log
+
+**2026-12-02, Stage 1 gate (phone + browser).** Verified from uploaded logs in `calllogs/` (`switch-v6`): a 344 s call, phone and browser seeing and hearing each other; the phone received 720p at about 1.5 Mbps and 30 fps for about 156 s, 360p for about 108 s and 180p for about 6 s (earlier runs sat on 180p nearly the whole call). Audio stayed at 20-30 kbps throughout. Recovery after Wi-Fi was switched off: media back about 3 s after the app noticed (rebuild on interface loss), video flowing within about 12 s.
+Fixes behind this: SFU audio forwarding and call tokens; publisher and viewer rebuild; estimator rules (`internal/adapt/bandwidth.go`) tested with `tools/gate/estimator-lab.mjs`.
+
+Still open for Stage 1: **two different phones** (codec profile match, echo, speaker) and the friend over a shared Tailscale machine (Stage 5 revised).
+Open for Stage 2: after a route change the phone's own sender holds its rate at about 650 kbps for about 35 s (`tx_limit=bandwidth`, camera still at 24 fps, so the camera is not the cause); the receive picture dips to 360p for 10-20 s now and then on Wi-Fi.

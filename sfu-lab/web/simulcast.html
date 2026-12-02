@@ -13,6 +13,7 @@ document.getElementById("stop").onclick = () => { clearInterval(timer); if (pc) 
 document.getElementById("start").onclick = async () => {
   if (pc) { log("already started, press Stop first"); return; }
   let stream;
+  if (!navigator.mediaDevices) { log("this page is not a secure origin, so the browser hides the camera API. Open it through http://localhost:8090 on the PC that runs the SFU (or use HTTPS)."); return; }
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: new URLSearchParams(location.search).get("audio") === "1" });
   } catch (e) {

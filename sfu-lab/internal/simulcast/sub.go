@@ -4,6 +4,7 @@ import (
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 	"log"
+	"math"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -30,7 +31,10 @@ type simSub struct {
 	ad         *adapt.LossAdapter
 
 	bweMode atomic.Bool
-	bweAd   *adapt.BWEAdapter
+
+	lossBits atomic.Uint64 // latest viewer-reported loss in percent, as float64 bits
+	lossAt   atomic.Int64  // when it was reported, unix nanoseconds
+	bweAd    *adapt.BWEAdapter
 
 	serMu   sync.Mutex
 	series  []seriesPoint
@@ -64,7 +68,7 @@ func (s *simSub) onEstimate(estKbps float64, now time.Time) {
 		return
 	}
 	s.adMu.Lock()
-	layer, changed := s.bweAd.Observe(estKbps, s.reg.rateSnapshot(), now)
+	layer, changed := s.bweAd.ObserveWithLoss(estKbps, s.reg.rateSnapshot(), s.recentLoss(now), now)
 	s.adMu.Unlock()
 	if changed {
 		log.Printf("[sub %s] auto(bwe): estimate %.0f kbps, moving to layer %q", s.tag(), estKbps, layer)
@@ -72,7 +76,17 @@ func (s *simSub) onEstimate(estKbps float64, now time.Time) {
 	}
 }
 
+// recentLoss is the loss the viewer last reported, or 0 when the report is older than a few seconds.
+func (s *simSub) recentLoss(now time.Time) float64 {
+	if now.UnixNano()-s.lossAt.Load() > int64(4*time.Second) {
+		return 0
+	}
+	return math.Float64frombits(s.lossBits.Load())
+}
+
 func (s *simSub) onLoss(lossPct float64) {
+	s.lossBits.Store(math.Float64bits(lossPct))
+	s.lossAt.Store(time.Now().UnixNano())
 	if !s.auto.Load() || s.bweMode.Load() {
 		return
 	}

@@ -3,6 +3,7 @@ package roomauth
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -120,6 +121,32 @@ func TestCallTokenCannotBeStretchedOrForged(t *testing.T) {
 	} {
 		if err := a.Verify(tok, RoleSubscribe, "demo", ""); err == nil {
 			t.Errorf("%s must not view the room", name)
+		}
+	}
+}
+
+func TestDenyReasonNamesTheCauseButNeverTheToken(t *testing.T) {
+	a := newAuth(t)
+	good := a.Sign(RolePublish, "demo", "alice", time.Hour)
+	expired := a.Sign(RolePublish, "demo", "alice", -time.Hour)
+	other, _ := New("another-secret-0123456789")
+	foreign := other.Sign(RolePublish, "demo", "alice", time.Hour)
+	for name, c := range map[string]struct{ token, want string }{
+		"empty":   {"", "no token"},
+		"expired": {expired, "expired"},
+		"foreign": {foreign, "does not match"},
+		"name":    {good, "does not match"},
+	} {
+		user := "alice"
+		if name == "name" {
+			user = "Alice"
+		}
+		got := a.denyReason(c.token, RolePublish, "demo", user)
+		if !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q should mention %q", name, got, c.want)
+		}
+		if c.token != "" && strings.Contains(got, c.token) {
+			t.Errorf("%s: the reason must not contain the token", name)
 		}
 	}
 }

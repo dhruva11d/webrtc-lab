@@ -188,3 +188,12 @@ Stop the test SFU with `Get-NetTCPConnection -LocalPort 8091 -State Listen | For
 - `deploy\setup.sh` and `deploy\sfu.service` have never run on a real VM.
 - Dashboard: the containers were running and Grafana answered, but I have not seen the `sfu` target UP or the panels filled with live data from the phone.
 - Tokens sit in page URLs, traffic is plain HTTP over Tailscale (which itself is encrypted), and there is no token revocation.
+
+## Call test logs (no copy and paste)
+
+Every call test writes CSV files into `sfu-lab\calllogs\` on the PC:
+
+- `<time>-<case>-<room>-<user>.csv`: what the **phone** saw (events, network changes, receive resolution/fps/kbps, audio kbps, send kbps, RTT). The app uploads it every 5 s and when you press Leave.
+- `<time>-<case>-sfu.csv`: what the **SFU** saw (every metric, every 2 s). Start it with `$env:SFU_ROOM_SECRET="<your secret>"; $env:SFU="http://127.0.0.1:8090"; $env:WATCH_CASE="wifi"; node tools\gate\callwatch.mjs` and stop with Ctrl+C.
+
+Type the same case name in the app's "test case" field and in `WATCH_CASE`. While the phone has no network it keeps up to 400 rows and uploads them when the network returns.

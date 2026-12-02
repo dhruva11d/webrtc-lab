@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -90,8 +91,29 @@ func (a *Auth) verifyOne(token, role, room, user string) error {
 // Check writes 401 and returns false when the request's token does not fit.
 func (a *Auth) Check(w http.ResponseWriter, r *http.Request, role, room, user string) bool {
 	if err := a.Verify(r.URL.Query().Get("token"), role, room, user); err != nil {
+		log.Printf("auth denied: %s", a.denyReason(r.URL.Query().Get("token"), role, room, user))
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return false
 	}
 	return true
+}
+
+// denyReason says why a token failed without echoing it, so an operator can tell a restarted secret from a typo.
+func (a *Auth) denyReason(token, role, room, user string) string {
+	who := fmt.Sprintf("needs role=%s room=%s user=%q", role, room, user)
+	if token == "" {
+		return "no token sent, " + who
+	}
+	expired := false
+	for _, p := range strings.Split(token, "~") {
+		if e, _, ok := strings.Cut(p, "."); ok {
+			if exp, err := strconv.ParseInt(e, 10, 64); err == nil && a.now().Unix() > exp {
+				expired = true
+			}
+		}
+	}
+	if expired {
+		return "token expired, " + who
+	}
+	return "token does not match the server secret, role, room or user (a restart with another secret, or a different name or case), " + who
 }
