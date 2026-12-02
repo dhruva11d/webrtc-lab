@@ -2,10 +2,12 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 
+	"sfu-lab/internal/bwe"
 	"sfu-lab/internal/echo"
 	"sfu-lab/internal/relay"
 	"sfu-lab/internal/room"
@@ -17,7 +19,17 @@ import (
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8090", "HTTP address (pages and signaling)")
 	web := flag.String("web", "web", "directory with the browser pages")
+	udpPort := flag.Int("udp-port", 0, "fixed UDP port for all media (0 = random ports); open this port in the firewall")
+	publicIP := flag.String("public-ip", "", "public IP browsers should send media to (needed on a cloud VM behind NAT)")
+	viewerPorts := flag.String("viewer-udp-ports", "", "UDP port range for viewers, for example 50001-50100 (one port per viewer); empty = any free port")
 	flag.Parse()
+	if *viewerPorts != "" {
+		if _, err := fmt.Sscanf(*viewerPorts, "%d-%d", &bwe.PortMin, &bwe.PortMax); err != nil || bwe.PortMin < 1 || bwe.PortMax < bwe.PortMin || bwe.PortMax > 65535 {
+			log.Fatalf("-viewer-udp-ports %q must look like 50001-50100", *viewerPorts)
+		}
+		log.Printf("media: viewers use udp ports %d-%d (up to %d viewers at once)", bwe.PortMin, bwe.PortMax, bwe.PortMax-bwe.PortMin+1)
+	}
+	bwe.PublicIP = *publicIP
 
 	auth, err := roomauth.New(os.Getenv("SFU_ROOM_SECRET"))
 	if err != nil {
@@ -34,7 +46,7 @@ func main() {
 		files.ServeHTTP(w, r)
 	}))
 
-	api := rtc.NewAPI()
+	api := rtc.NewAPI(rtc.Options{UDPPort: *udpPort, PublicIP: *publicIP})
 	legacy := func(h http.HandlerFunc) http.HandlerFunc {
 		if auth == nil {
 			return h
@@ -54,6 +66,7 @@ func main() {
 	mux.HandleFunc("/simulcast-sub-stats", simulcast.StatsHandler(auth))
 	mux.HandleFunc("/simulcast-sub-series", simulcast.SeriesHandler(auth))
 	mux.HandleFunc("/simulcast-room", simulcast.RoomHandler(auth))
+	mux.HandleFunc("/metrics", simulcast.MetricsHandler(auth))
 	log.Printf("sfu-lab: open http://%s/echo.html", *addr)
 	log.Fatal(http.ListenAndServe(*addr, mux))
 }

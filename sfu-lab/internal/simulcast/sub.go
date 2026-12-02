@@ -1,6 +1,8 @@
 package simulcast
 
 import (
+	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4"
 	"log"
 	"net/http"
 	"sync"
@@ -20,9 +22,12 @@ type simSub struct {
 	room string
 	reg  *simRegistry
 	sel  *selector
-	auto atomic.Bool
-	adMu sync.Mutex
-	ad   *adapt.LossAdapter
+	pc   *webrtc.PeerConnection
+
+	audioWrite func(*rtp.Packet) error // set before the viewer is registered, nil when it did not ask for audio
+	auto       atomic.Bool
+	adMu       sync.Mutex
+	ad         *adapt.LossAdapter
 
 	bweMode atomic.Bool
 	bweAd   *adapt.BWEAdapter

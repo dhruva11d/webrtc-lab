@@ -14,7 +14,7 @@ document.getElementById("start").onclick = async () => {
   if (pc) { log("already started, press Stop first"); return; }
   let stream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: new URLSearchParams(location.search).get("audio") === "1" });
   } catch (e) {
     log("camera error: " + e.name + " (" + e.message + "). Close other tabs or apps that use the camera, then try again.");
     return;
@@ -30,6 +30,7 @@ document.getElementById("start").onclick = async () => {
       { rid: "f", maxBitrate: 1500000 },
     ],
   });
+  if (stream.getAudioTracks().length) pc.addTrack(stream.getAudioTracks()[0], stream);
   const keep = ["video/vp8", "video/rtx", "video/red", "video/ulpfec"];
   const codecs = RTCRtpSender.getCapabilities("video").codecs;
   tr.setCodecPreferences([...codecs.filter(c => c.mimeType.toLowerCase() === "video/vp8"), ...codecs.filter(c => keep.slice(1).includes(c.mimeType.toLowerCase()))]);

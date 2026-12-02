@@ -88,3 +88,38 @@ func TestCheckWrites401(t *testing.T) {
 		t.Fatal("a valid token must pass")
 	}
 }
+
+func TestCallTokenPublishesAsItsUserAndViewsItsRoomOnly(t *testing.T) {
+	a := newAuth(t)
+	tok := a.CallToken("demo", "alice", time.Hour)
+	for _, c := range []struct {
+		role, room, user string
+		ok               bool
+	}{
+		{RolePublish, "demo", "alice", true},
+		{RoleSubscribe, "demo", "", true},
+		{RolePublish, "demo", "bob", false},
+		{RolePublish, "other", "alice", false},
+		{RoleSubscribe, "other", "", false},
+		{RoleMetrics, "*", "", false},
+	} {
+		if err := a.Verify(tok, c.role, c.room, c.user); (err == nil) != c.ok {
+			t.Errorf("%+v: ok=%v err=%v", c, c.ok, err)
+		}
+	}
+}
+
+func TestCallTokenCannotBeStretchedOrForged(t *testing.T) {
+	a := newAuth(t)
+	pub := a.Sign(RolePublish, "demo", "alice", time.Hour)
+	for name, tok := range map[string]string{
+		"three parts":       pub + "~" + pub + "~" + pub,
+		"empty second part": pub + "~",
+		"forged second":     pub + "~" + "9999999999.AAAA",
+		"expired viewer":    pub + "~" + a.Sign(RoleSubscribe, "demo", "", -time.Hour),
+	} {
+		if err := a.Verify(tok, RoleSubscribe, "demo", ""); err == nil {
+			t.Errorf("%s must not view the room", name)
+		}
+	}
+}

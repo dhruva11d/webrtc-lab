@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pion/rtcp"
@@ -79,15 +80,43 @@ func SubscribeHandler(auth *roomauth.Auth) http.HandlerFunc {
 			return
 		}
 
+		var audioTrack *webrtc.TrackLocalStaticRTP
+		if strings.Contains(offer.SDP, "m=audio") {
+			audioTrack, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2, SDPFmtpLine: "minptime=10;useinbandfec=1"}, "audio", "sim-sub")
+			if err == nil {
+				var audioSender *webrtc.RTPSender
+				if audioSender, err = pc.AddTrack(audioTrack); err == nil {
+					go func() {
+						for {
+							if _, _, e := audioSender.ReadRTCP(); e != nil {
+								return
+							}
+						}
+					}()
+				}
+			}
+			if err != nil {
+				pc.Close()
+				rig.Mux.Close()
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+
 		buf := make([]byte, 16)
 		rand.Read(buf)
-		sub := &simSub{id: hex.EncodeToString(buf), room: room, reg: sim, est: est, shaper: rig.Shaper, mux: rig.Mux, done: make(chan struct{}), mime: capab.MimeType}
+		sub := &simSub{id: hex.EncodeToString(buf), room: room, reg: sim, pc: pc, est: est, shaper: rig.Shaper, mux: rig.Mux, done: make(chan struct{}), mime: capab.MimeType}
+		if audioTrack != nil {
+			sub.audioWrite = audioTrack.WriteRTP
+		}
 		sub.sel = &selector{
 			target:      layer,
 			waitingFrom: time.Now(),
 			write:       track.WriteRTP,
 			isKey:       codec.Keyframe(capab.MimeType),
-			askKeyframe: func(rid string) { sim.askKeyframe(rid, "selector switching viewer "+sub.id+" to this layer") },
+			askKeyframe: func(rid string) {
+				sim.askKeyframe(rid, kfSelector, "selector switching viewer "+sub.tag()+" to this layer")
+			},
 			onSwitch: func(from, to string, waited time.Duration) {
 				log.Printf("[sub %s] switched %q -> %q after waiting %v for a keyframe", sub.tag(), from, to, waited.Round(time.Millisecond))
 			},
@@ -117,7 +146,7 @@ func SubscribeHandler(auth *roomauth.Auth) http.HandlerFunc {
 					switch rp := p.(type) {
 					case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 						if cur := sub.sel.currentLayer(); cur != "" {
-							sim.askKeyframe(cur, "viewer "+sub.id+" sent PLI/FIR")
+							sim.askKeyframe(cur, kfViewerPLI, "viewer "+sub.tag()+" sent PLI/FIR")
 						}
 					case *rtcp.ReceiverReport:
 						for _, rep := range rp.Reports {

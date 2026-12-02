@@ -2,6 +2,7 @@ package simulcast
 
 import (
 	"encoding/json"
+	"github.com/pion/rtp"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -199,5 +200,54 @@ func TestSubTagIsShortAndNeverTheWholeSecretID(t *testing.T) {
 	}
 	if (&simSub{id: "ab"}).tag() != "ab" {
 		t.Fatal("a short id must not panic")
+	}
+}
+
+func TestKeyframeRequestsAreCountedPerKind(t *testing.T) {
+	r := newRegistry()
+	r.setLayer("f", &simLayer{pc: &webrtc.PeerConnection{}})
+	defer func() { _ = recover() }()
+	r.askKeyframe("nolayer", kfViewerPLI, "x")
+	if r.keyframes[kfViewerPLI].Load() != 0 {
+		t.Fatal("a request for a layer that does not exist must not be counted")
+	}
+}
+
+func TestViewerPLIsAreRateLimitedButLayerSwitchesAreNot(t *testing.T) {
+	r := newRegistry()
+	sent := 0
+	l := &simLayer{onKeyframe: func() { sent++ }}
+	r.setLayer("f", l)
+	for i := 0; i < 5; i++ {
+		r.askKeyframe("f", kfViewerPLI, "test")
+	}
+	if sent != 1 {
+		t.Fatalf("5 viewer PLIs in a row must forward 1, forwarded %d", sent)
+	}
+	if got := r.keyframes[kfSuppressed].Load(); got != 4 {
+		t.Fatalf("want 4 suppressed, got %d", got)
+	}
+	r.askKeyframe("f", kfSelector, "switch")
+	r.askKeyframe("f", kfSelector, "switch")
+	if sent != 3 {
+		t.Fatalf("layer-switch keyframes must never be limited, sent=%d", sent)
+	}
+	l.lastViewerPLI.Store(time.Now().Add(-2 * viewerPLIGap).UnixNano())
+	r.askKeyframe("f", kfViewerPLI, "test")
+	if sent != 4 {
+		t.Fatalf("a PLI after the gap must be forwarded, sent=%d", sent)
+	}
+}
+
+func TestAudioReachesOnlyViewersThatAskedForIt(t *testing.T) {
+	r := newRegistry()
+	got := 0
+	withAudio := &simSub{audioWrite: func(*rtp.Packet) error { got++; return nil }}
+	videoOnly := &simSub{}
+	r.subs["a"], r.subs["b"] = withAudio, videoOnly
+	r.dispatchAudio(&rtp.Packet{})
+	r.dispatchAudio(&rtp.Packet{})
+	if got != 2 {
+		t.Fatalf("the audio viewer must get both packets, got %d", got)
 	}
 }

@@ -78,6 +78,7 @@ document.getElementById("sub").onclick = async () => {
   pc.onconnectionstatechange = () => log("connection: " + pc.connectionState);
   pc.ontrack = e => { log("got track"); document.getElementById("v").srcObject = e.streams[0] || new MediaStream([e.track]); };
   pc.addTransceiver("video", { direction: "recvonly" });
+  if (new URLSearchParams(location.search).get("audio") === "1") pc.addTransceiver("audio", { direction: "recvonly" });
   await pc.setLocalDescription(await pc.createOffer());
   await new Promise(r => { if (pc.iceGatheringState === "complete") r(); else pc.onicegatheringstatechange = () => pc.iceGatheringState === "complete" && r(); });
   const res = await fetch("/simulcast-sub?layer=" + (wanted.startsWith("auto") ? "h" : wanted) + location.search.replace("?", "&"), { method: "POST", body: JSON.stringify(pc.localDescription) });

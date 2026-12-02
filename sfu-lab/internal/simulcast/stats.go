@@ -2,6 +2,7 @@ package simulcast
 
 import (
 	"encoding/json"
+	"github.com/pion/webrtc/v4"
 	"log"
 	"net/http"
 	"sync"
@@ -54,6 +55,7 @@ type seriesPoint struct {
 	LossPct float64 `json:"loss_pct"`
 	Policy  string  `json:"policy"`
 	Auto    bool    `json:"auto"`
+	RttMs   float64 `json:"rtt_ms"`
 }
 
 const (
@@ -83,6 +85,7 @@ func (s *simSub) record(sp *bwe.Sampler, now time.Time) {
 		LossPct: lossPct,
 		Policy:  s.policyName(),
 		Auto:    s.auto.Load(),
+		RttMs:   s.rttMs(),
 	}
 	s.serMu.Lock()
 	s.series = trimSeries(append(s.series, p))
@@ -122,7 +125,7 @@ func (s *simSub) logLoop() {
 			}
 			st := s.stats(&sp, now)
 			log.Printf("[sub %s] bwe: estimate %.0f kbps (loss-based %.0f, delay-based %.0f; usage=%s state=%s) | sending %.0f kbps on %q, dropped=%d",
-				s.id, st.EstimateKbps, st.LossKbps, st.DelayKbps, st.Usage, st.State, st.SendKbps, st.Layer, st.Dropped)
+				s.tag(), st.EstimateKbps, st.LossKbps, st.DelayKbps, st.Usage, st.State, st.SendKbps, st.Layer, st.Dropped)
 		}
 	}
 }
@@ -153,4 +156,20 @@ func StatsHandler(auth *roomauth.Auth) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(st)
 	}
+}
+
+// rttMs is the current round-trip time on the viewer connection's selected ICE pair, 0 until measured.
+func (s *simSub) rttMs() float64 { return pairRTTMs(s.pc) }
+
+// pairRTTMs reads the round-trip time of the nominated ICE pair of a connection, 0 until one is measured.
+func pairRTTMs(pc *webrtc.PeerConnection) float64 {
+	if pc == nil {
+		return 0
+	}
+	for _, v := range pc.GetStats() {
+		if p, ok := v.(webrtc.ICECandidatePairStats); ok && p.Nominated {
+			return p.CurrentRoundTripTime * 1000
+		}
+	}
+	return 0
 }

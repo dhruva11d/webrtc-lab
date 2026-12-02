@@ -15,6 +15,7 @@ import (
 const (
 	RolePublish   = "pub"
 	RoleSubscribe = "sub"
+	RoleMetrics   = "metrics"
 	MinSecretLen  = 16
 )
 
@@ -48,10 +49,30 @@ func (a *Auth) Sign(role, room, user string, ttl time.Duration) string {
 
 var ErrDenied = errors.New("invalid or expired token")
 
+// Verify accepts an ordinary token, or a call token made of two ordinary tokens joined by "~"
+// (publisher token and viewer token), so one string lets a phone publish as itself and watch its room.
 func (a *Auth) Verify(token, role, room, user string) error {
 	if a == nil {
 		return nil
 	}
+	parts := strings.Split(token, "~")
+	if len(parts) > 2 {
+		return ErrDenied
+	}
+	for _, p := range parts {
+		if a.verifyOne(p, role, room, user) == nil {
+			return nil
+		}
+	}
+	return ErrDenied
+}
+
+// CallToken signs a token that publishes as user and views everyone in room.
+func (a *Auth) CallToken(room, user string, ttl time.Duration) string {
+	return a.Sign(RolePublish, room, user, ttl) + "~" + a.Sign(RoleSubscribe, room, "", ttl)
+}
+
+func (a *Auth) verifyOne(token, role, room, user string) error {
 	expStr, sig, ok := strings.Cut(token, ".")
 	if !ok {
 		return ErrDenied

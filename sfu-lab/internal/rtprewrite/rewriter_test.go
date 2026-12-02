@@ -62,3 +62,25 @@ func TestSequenceWrapAround(t *testing.T) {
 		t.Fatalf("sequence after 65535 must wrap to 0, got %d", p.SequenceNumber)
 	}
 }
+
+func TestLatePacketDoesNotMoveTheSwitchReference(t *testing.T) {
+	var r Rewriter
+	now := time.Now()
+	mk := func(seq uint16, ts uint32) *rtp.Packet {
+		return &rtp.Packet{Header: rtp.Header{SequenceNumber: seq, Timestamp: ts}}
+	}
+	for i, seq := range []uint16{100, 101, 103} { // 102 is lost
+		r.Rewrite(mk(seq, 9000), now.Add(time.Duration(i)*time.Millisecond))
+	}
+	late := mk(102, 9000)
+	r.Rewrite(late, now.Add(10*time.Millisecond))
+	if late.SequenceNumber != 102 {
+		t.Fatalf("a late packet keeps its place in the stream: got %d want 102", late.SequenceNumber)
+	}
+	r.BeginSource()
+	next := mk(5000, 1)
+	r.Rewrite(next, now.Add(20*time.Millisecond))
+	if next.SequenceNumber != 104 {
+		t.Fatalf("after a switch the stream continues after the newest packet (103): got %d want 104", next.SequenceNumber)
+	}
+}

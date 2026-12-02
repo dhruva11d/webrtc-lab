@@ -34,6 +34,10 @@ func (r *Rewriter) Rewrite(p *rtp.Packet, now time.Time) {
 	}
 	p.SequenceNumber += r.seqOff
 	p.Timestamp += r.tsOff
+	// validate:allow M14 uint16 subtraction compared with half the range is the wrap-safe form
+	if r.started && r.lastSeq-p.SequenceNumber < 0x8000 && p.SequenceNumber != r.lastSeq {
+		return // a late retransmission: keep the newest packet as the reference for a later layer switch
+	}
 	r.lastSeq = p.SequenceNumber
 	r.lastTS = p.Timestamp
 	r.lastAt = now

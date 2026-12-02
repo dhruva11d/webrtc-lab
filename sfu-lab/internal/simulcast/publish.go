@@ -35,6 +35,7 @@ func PublishHandler(api *webrtc.API, auth *roomauth.Auth) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		offer.SDP = sdp.StripRTX(offer.SDP)
 		pc, err := api.NewPeerConnection(webrtc.Configuration{})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -51,6 +52,20 @@ func PublishHandler(api *webrtc.API, auth *roomauth.Auth) http.HandlerFunc {
 		sim.newPublisher()
 
 		pc.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+			if remote.Kind() == webrtc.RTPCodecTypeAudio {
+				if !strings.EqualFold(remote.Codec().MimeType, webrtc.MimeTypeOpus) {
+					log.Printf("audio track %s ignored: only Opus is supported", remote.Codec().MimeType)
+					return
+				}
+				log.Printf("audio started: %s/%s", room, user)
+				for {
+					pkt, _, err := remote.ReadRTP()
+					if err != nil {
+						return
+					}
+					sim.dispatchAudio(pkt)
+				}
+			}
 			if remote.Kind() != webrtc.RTPCodecTypeVideo {
 				return
 			}
@@ -69,7 +84,8 @@ func PublishHandler(api *webrtc.API, auth *roomauth.Auth) http.HandlerFunc {
 				log.Println("track without RID: the browser did not send simulcast")
 			}
 			log.Printf("layer started: rid=%q ssrc=%d codec=%s fmtp=%q", rid, remote.SSRC(), cap.MimeType, cap.SDPFmtpLine)
-			sim.setLayer(rid, &simLayer{pc: pc, ssrc: uint32(remote.SSRC()), codec: cap})
+			layer := &simLayer{pc: pc, ssrc: uint32(remote.SSRC()), codec: cap}
+			sim.setLayer(rid, layer)
 			pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: uint32(remote.SSRC())}})
 
 			var n, keyframes, bytes uint64
@@ -87,6 +103,9 @@ func PublishHandler(api *webrtc.API, auth *roomauth.Auth) http.HandlerFunc {
 				if !tr.accept(pkt.SequenceNumber) {
 					continue
 				}
+				layer.received.Add(1)
+				layer.lost.Store(tr.lost)
+				layer.recovered.Store(tr.recovered)
 				n++
 				bytes += uint64(len(pkt.Payload))
 				if isKey(pkt.Payload) {

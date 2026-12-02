@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -22,17 +24,41 @@ type simLayer struct {
 	pc    *webrtc.PeerConnection
 	ssrc  uint32
 	codec webrtc.RTPCodecCapability
+
+	received, lost, recovered atomic.Uint64 // packets arriving from the publisher, and gaps in their sequence numbers
+	lastViewerPLI             atomic.Int64  // unix nanoseconds of the last viewer PLI forwarded to the publisher
+	onKeyframe                func()        // replaces the RTCP write in tests
 }
 
 func (l *simLayer) requestKeyframe() {
+	if l.onKeyframe != nil {
+		l.onKeyframe()
+		return
+	}
 	l.pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: l.ssrc}})
 }
 
+// viewerPLIGap is the shortest time between two viewer PLIs forwarded to the publisher for one layer.
+// Every forwarded PLI makes the phone encode a full 4K keyframe, so unlimited forwarding turns viewer
+// loss into more loss (a keyframe is many packets), which causes more PLIs.
+var viewerPLIGap = 1500 * time.Millisecond
+
+// allowViewerPLI reports whether a viewer PLI may be forwarded now, and records it if so.
+func (l *simLayer) allowViewerPLI(now time.Time) bool {
+	last := l.lastViewerPLI.Load()
+	if last != 0 && now.Sub(time.Unix(0, last)) < viewerPLIGap {
+		return false
+	}
+	return l.lastViewerPLI.CompareAndSwap(last, now.UnixNano())
+}
+
 type simRegistry struct {
-	mu     sync.RWMutex
-	layers map[string]*simLayer
-	subs   map[string]*simSub
-	rates  map[string]float64
+	room, user string
+	keyframes  [3]atomic.Uint64
+	mu         sync.RWMutex
+	layers     map[string]*simLayer
+	subs       map[string]*simSub
+	rates      map[string]float64
 }
 
 func newRegistry() *simRegistry {
@@ -60,6 +86,7 @@ func (rs *roomSet) get(room, user string) *simRegistry {
 	r := rs.regs[key]
 	if r == nil {
 		r = newRegistry()
+		r.room, r.user = room, user
 		rs.regs[key] = r
 	}
 	return r
@@ -190,13 +217,39 @@ func (r *simRegistry) publisherCodec() (webrtc.RTPCodecCapability, bool) {
 	return webrtc.RTPCodecCapability{}, false
 }
 
-func (r *simRegistry) askKeyframe(rid, reason string) {
+const (
+	kfViewerPLI = iota
+	kfSelector
+	kfSuppressed // viewer PLIs not forwarded because one was sent less than viewerPLIGap ago
+)
+
+func (r *simRegistry) askKeyframe(rid string, kind int, reason string) {
 	r.mu.RLock()
 	l := r.layers[rid]
 	r.mu.RUnlock()
 	if l != nil {
+		if kind == kfViewerPLI && !l.allowViewerPLI(time.Now()) {
+			r.keyframes[kfSuppressed].Add(1)
+			return
+		}
+		r.keyframes[kind].Add(1)
 		log.Printf("keyframe request to publisher layer %q: %s", rid, reason)
 		l.requestKeyframe()
+	}
+}
+
+// dispatchAudio forwards one Opus packet from the publisher to every viewer that asked for audio.
+func (r *simRegistry) dispatchAudio(pkt *rtp.Packet) {
+	r.mu.RLock()
+	subs := make([]*simSub, 0, len(r.subs))
+	for _, s := range r.subs {
+		if s.audioWrite != nil {
+			subs = append(subs, s)
+		}
+	}
+	r.mu.RUnlock()
+	for _, s := range subs {
+		_ = s.audioWrite(pkt)
 	}
 }
 
